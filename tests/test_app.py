@@ -20,3 +20,14 @@ async def test_passthrough_without_byparr_is_502():
         resp = await client.get("/forum/index.php")
         assert resp.status == 502
         assert "no clearance" in await resp.text()
+
+
+async def test_path_prefix_hides_everything_else():
+    settings = Settings(byparr_url="http://127.0.0.1:1/v1", byparr_timeout=2, path_prefix="/s3cret")
+    async with TestClient(TestServer(create_app(settings))) as client:
+        for path in ("/health", "/forum/index.php", "/s3cretx/forum/index.php", "/other/s3cret/health"):
+            assert (await client.get(path)).status == 404, path
+        assert (await client.get("/s3cret/health")).status == 200
+        resp = await client.get("/s3cret/forum/index.php")
+        assert resp.status == 502
+        assert "no clearance" in await resp.text()

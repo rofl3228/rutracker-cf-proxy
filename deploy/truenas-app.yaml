@@ -19,6 +19,8 @@ services:
       IP_FAMILY: "4"
       CACHE_TTL: "300"
       LOG_LEVEL: INFO
+      # Optional secret path prefix for shared hosts; then add it to PUBLIC_URL below too.
+      # PATH_PREFIX: ""
     volumes:
       - /mnt/Services/rutracker-proxy/data:/data
 

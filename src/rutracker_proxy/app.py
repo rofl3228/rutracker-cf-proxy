@@ -88,6 +88,9 @@ def create_app(settings: Settings) -> web.Application:
         await byparr.close()
 
     app.cleanup_ctx.append(lifecycle)
-    app.router.add_get("/health", health)
-    app.router.add_route("*", "/{tail:.*}", make_handler(upstream, Rewriter(settings.upstream_url), cache))
+    prefix = settings.path_prefix  # "" or "/<token>": without it every other path is 404
+    app.router.add_get(prefix + "/health", health)
+    app.router.add_route(
+        "*", prefix + "/{tail:.*}", make_handler(upstream, Rewriter(settings.upstream_url, prefix), cache)
+    )
     return app

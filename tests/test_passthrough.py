@@ -8,6 +8,7 @@ from rutracker_proxy.passthrough import Rewriter, cache_key, make_handler, safe_
 from rutracker_proxy.upstream import ChallengeNotPassed, UpstreamError, UpstreamResponse
 
 R = Rewriter("https://rutracker.org")
+P = Rewriter("https://rutracker.org", "/s3cret")
 
 
 # ---------- pure rewriting ----------
@@ -51,6 +52,48 @@ def test_body_rewrites_only_html():
     assert R.body("application/x-bittorrent", torrent) == torrent
 
 
+@pytest.mark.parametrize("value,expected", [
+    ("https://rutracker.org/forum/index.php", "/s3cret/forum/index.php"),
+    ("https://rutracker.org", "/s3cret/"),
+    ("/forum/index.php", "/s3cret/forum/index.php"),
+    ("index.php", "index.php"),
+    ("//example.com/x", "//example.com/x"),
+    ("https://t-ru.org/x", "https://t-ru.org/x"),
+])
+def test_location_with_prefix(value, expected):
+    assert P.location(value) == expected
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("/s3cret/forum/x.php?a=1", "/forum/x.php?a=1"),
+    ("/s3cret", "/"),
+    ("/s3cretx/forum/", "/s3cretx/forum/"),
+    ("/forum/", "/forum/"),
+])
+def test_strip_prefix(value, expected):
+    assert P.strip_prefix(value) == expected
+    assert R.strip_prefix(value) == value
+
+
+def test_to_upstream_with_prefix():
+    assert P.to_upstream("http://127.0.0.1:30240/s3cret/forum/login.php?x=1") == "https://rutracker.org/forum/login.php?x=1"
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("bb_session=S; path=/forum/; domain=.rutracker.org; HttpOnly", "bb_session=S; path=/s3cret/forum/; HttpOnly"),
+    ("bb_ssl=1; Path=/", "bb_ssl=1; path=/s3cret/"),
+    ("plain=1", "plain=1"),
+    ("cf_clearance=x; path=/", None),
+])
+def test_set_cookie_with_prefix(value, expected):
+    assert P.set_cookie(value) == expected
+
+
+def test_body_with_prefix():
+    html = b'<a href="https://rutracker.org/forum/viewtopic.php?t=1">x</a> <a href="viewtopic.php?t=2">'
+    assert P.body("text/html", html) == b'<a href="/s3cret/forum/viewtopic.php?t=1">x</a> <a href="viewtopic.php?t=2">'
+
+
 def test_safe_path_masks_secrets():
     assert safe_path("/forum/dl.php?t=1&passkey=abc&x=2") == "/forum/dl.php?t=1&passkey=***&x=2"
     assert safe_path("/forum/tracker.php?nm=test") == "/forum/tracker.php?nm=test"
@@ -85,10 +128,10 @@ def up_response(status=200, headers=(), body=b"", refreshed=False):
 async def proxy():
     clients = []
 
-    async def factory(result):
+    async def factory(result, rewriter=R):
         upstream = FakeUpstream(result)
         app = web.Application()
-        app.router.add_route("*", "/{tail:.*}", make_handler(upstream, R))
+        app.router.add_route("*", "/{tail:.*}", make_handler(upstream, rewriter))
         client = TestClient(TestServer(app))
         await client.start_server()
         clients.append(client)
@@ -125,6 +168,25 @@ async def test_login_post_roundtrip(proxy):
     assert resp.headers["Location"] == "/forum/index.php"
     assert resp.headers.getall("Set-Cookie") == ["bb_session=S; path=/forum/; HttpOnly", "bb_ssl=1; path=/forum/"]
     assert "cloudflare" not in resp.headers.get("Server", "")
+
+
+async def test_login_roundtrip_with_prefix(proxy, caplog):
+    client, upstream = await proxy(up_response(302, [
+        ("location", "https://rutracker.org/forum/index.php"),
+        ("set-cookie", "bb_session=S; path=/forum/; domain=.rutracker.org; secure; HttpOnly"),
+    ]), rewriter=P)
+    with caplog.at_level("INFO", logger="rutracker_proxy.access"):
+        resp = await client.post(
+            "/s3cret/forum/login.php?redirect=1", data=b"x", allow_redirects=False,
+            headers={"Referer": str(client.make_url("/s3cret/forum/login.php"))},
+        )
+
+    call = upstream.calls[0]
+    assert call["path"] == "/forum/login.php?redirect=1"
+    assert call["headers"]["Referer"] == "https://rutracker.org/forum/login.php"
+    assert resp.headers["Location"] == "/s3cret/forum/index.php"
+    assert resp.headers["Set-Cookie"] == "bb_session=S; path=/s3cret/forum/; HttpOnly"
+    assert "/forum/login.php" in caplog.text and "s3cret" not in caplog.text
 
 
 async def test_cp1251_query_passed_raw(proxy):

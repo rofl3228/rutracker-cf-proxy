@@ -2,6 +2,8 @@
 
 To Prowlarr the proxy must look like a plain HTTP site, so responses are adjusted:
 - Location pointing at rutracker becomes a path on the proxy ("/forum/index.php").
+- With PATH_PREFIX set, that prefix is added to Location, links and cookie paths going out
+  and removed from paths, Referer and Origin coming in.
 - Set-Cookie loses Domain (.NET rejects a .rutracker.org cookie for 127.0.0.1) and
   Secure (.NET never sends Secure cookies over plain http). Cloudflare cookies are dropped.
 - Absolute links to rutracker inside HTML are made relative (the page itself mostly uses
@@ -38,7 +40,8 @@ _SENSITIVE_QUERY = re.compile(r"((?:pass|password|passkey|pk|sid)[^=&]*=)[^&]*",
 class Rewriter:
     """Pure URL/header/body rewriting between the upstream origin and the proxy."""
 
-    def __init__(self, upstream_url: str):
+    def __init__(self, upstream_url: str, path_prefix: str = ""):
+        self._prefix = path_prefix
         parts = urlsplit(upstream_url)
         host = re.escape(parts.hostname or "")
         # https://rutracker.org, http://rutracker.org, //rutracker.org, optional www. and :443
@@ -50,32 +53,46 @@ class Rewriter:
         """'https://rutracker.org/forum/index.php' -> '/forum/index.php'; other hosts untouched."""
         rewritten, count = self._origin_re.subn("", value, count=1)
         if count == 0:
+            if self._prefix and value.startswith("/") and not value.startswith("//"):
+                return self._prefix + value
             return value
-        return rewritten or "/"
+        return self._prefix + (rewritten or "/")
+
+    def strip_prefix(self, path: str) -> str:
+        """'/<token>/forum/x.php' -> '/forum/x.php' (path as seen by the site)."""
+        if self._prefix and (path == self._prefix or path.startswith(self._prefix + "/")):
+            return path[len(self._prefix):] or "/"
+        return path
 
     def to_upstream(self, value: str) -> str:
         """Referer/Origin from Prowlarr ('http://127.0.0.1:30240/forum/login.php') -> rutracker URL."""
         parts = urlsplit(value)
         if not parts.scheme or not parts.netloc:
             return value
-        rest = parts.path + (f"?{parts.query}" if parts.query else "")
+        rest = self.strip_prefix(parts.path) + (f"?{parts.query}" if parts.query else "")
         return self._upstream_origin + rest
 
-    @staticmethod
-    def set_cookie(value: str) -> str | None:
+    def set_cookie(self, value: str) -> str | None:
         """Make an upstream Set-Cookie usable on the proxy host. None = drop the cookie."""
         name_value, *attributes = [p.strip() for p in value.split(";")]
         name = name_value.split("=", 1)[0].strip()
         if name.startswith(("cf_", "__cf")):
             return None
-        kept = [a for a in attributes if a and a.split("=", 1)[0].strip().lower() not in _DROP_COOKIE_ATTRIBUTES]
+        kept = []
+        for a in attributes:
+            key = a.split("=", 1)[0].strip().lower()
+            if not a or key in _DROP_COOKIE_ATTRIBUTES:
+                continue
+            if key == "path" and self._prefix:
+                a = "path=" + self._prefix + (a.split("=", 1)[1].strip() if "=" in a else "/")
+            kept.append(a)
         return "; ".join([name_value, *kept])
 
     def body(self, content_type: str | None, body: bytes) -> bytes:
         if not content_type or "html" not in content_type.lower():
             return body
         # ASCII-only substitution, safe for windows-1251 bytes.
-        return self._body_re.sub(b"/", body)
+        return self._body_re.sub(self._prefix.encode() + b"/", body)
 
 
 def build_request_headers(request: web.Request, rewriter: Rewriter) -> dict[str, str]:
@@ -143,9 +160,10 @@ def make_handler(upstream: UpstreamClient, rewriter: Rewriter, cache: ResponseCa
     async def passthrough(request: web.Request) -> web.StreamResponse:
         started = time.monotonic()
         method = request.method
-        path = request.raw_path  # exactly as sent: keeps %XX of windows-1251 queries untouched
+        # exactly as sent: keeps %XX of windows-1251 queries untouched; secret prefix removed
+        path = rewriter.strip_prefix(request.raw_path)
         if method not in ALLOWED_METHODS:
-            return _finish(request, started, web.Response(status=405, headers={"Allow": "GET, HEAD, POST"}))
+            return _finish(request, path, started, web.Response(status=405, headers={"Allow": "GET, HEAD, POST"}))
 
         body = await request.read() if method == "POST" else None
         upstream_headers = build_request_headers(request, rewriter)
@@ -160,18 +178,18 @@ def make_handler(upstream: UpstreamClient, rewriter: Rewriter, cache: ResponseCa
                 )
         except ChallengeNotPassed as e:
             log.error("%s %s: %s", method, safe_path(path), e)
-            return _finish(request, started, _error(503, f"Cloudflare challenge not passed: {e}"))
+            return _finish(request, path, started, _error(503, f"Cloudflare challenge not passed: {e}"))
         except UpstreamError as e:
             log.error("%s %s: %s", method, safe_path(path), e)
             status = 504 if "timed out" in str(e).lower() else 502
-            return _finish(request, started, _error(status, str(e)))
+            return _finish(request, path, started, _error(status, str(e)))
 
         headers = build_response_headers(up.headers, rewriter)
         if source is not None:
             headers["X-Cache"] = source.upper()
         content = rewriter.body(headers.get("Content-Type"), up.body)
         response = web.Response(status=up.status, headers=headers, body=content if method != "HEAD" else None)
-        return _finish(request, started, response, refreshed=up.refreshed and source in (None, "miss"), source=source)
+        return _finish(request, path, started, response, refreshed=up.refreshed and source in (None, "miss"), source=source)
 
     return passthrough
 
@@ -183,12 +201,18 @@ def _error(status: int, message: str) -> web.Response:
 
 
 def _finish(
-    request: web.Request, started: float, response: web.Response, *, refreshed: bool = False, source: str | None = None
+    request: web.Request,
+    path: str,
+    started: float,
+    response: web.Response,
+    *,
+    refreshed: bool = False,
+    source: str | None = None,
 ) -> web.Response:
     size = len(response.body) if isinstance(response.body, (bytes, bytearray)) else 0
     tags = "".join(f" [{t}]" for t in (f"cache {source}" if source else None, "clearance refreshed" if refreshed else None) if t)
     log.info(
         "%s %s -> %s %dB %.2fs%s",
-        request.method, safe_path(request.raw_path), response.status, size, time.monotonic() - started, tags,
+        request.method, safe_path(path), response.status, size, time.monotonic() - started, tags,
     )
     return response

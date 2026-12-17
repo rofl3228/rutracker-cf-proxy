@@ -59,6 +59,11 @@ Prowlarr обращается к прокси как к обычному сай�
 | `CLEARANCE_MAX_AGE` | `0` | обновлять clearance заранее, когда старше N секунд (`0` — только по факту challenge) |
 | `CLEARANCE_FILE` | `/data/clearance.json` в Docker | где хранить clearance между перезапусками |
 | `LOG_LEVEL` | `INFO` | `DEBUG` покажет каждый запрос |
+| `PATH_PREFIX` | — | секретный префикс пути: прокси отвечает только под `/<PATH_PREFIX>/`, на всё остальное — 404 (см. ниже) |
+
+### Общие хосты
+
+У прокси нет аутентификации: любой, кто достучится до порта, пользуется вашим clearance и вашим IP. На общем хосте (например, сидбоксе, где у многих аккаунтов общий `127.0.0.1`) задайте в `PATH_PREFIX` длинную случайную строку, например `openssl rand -hex 16`. Тогда прокси обслуживает только `/<token>/...` (включая `/<token>/health`), добавляет префикс в редиректы, ссылки и пути cookie и не пишет его в лог. Prowlarr нужно направить на адрес с префиксом: `PUBLIC_URL=http://127.0.0.1:30240/<token>/` для `install-definition`.
 
 ## Запуск на TrueNAS
 
@@ -109,7 +114,7 @@ sudo docker run --rm --network host --env-file .env -v $PWD/scripts:/scripts --e
 | Переменная `install-definition` | По умолчанию | Смысл |
 |---|---|---|
 | `DEFINITION_DIR` | `/definitions` | куда класть определение |
-| `PUBLIC_URL` | `http://127.0.0.1:30240/` | адрес прокси, как его видит Prowlarr |
+| `PUBLIC_URL` | `http://127.0.0.1:30240/` | адрес прокси, как его видит Prowlarr; с `PATH_PREFIX` — вместе с ним (`http://127.0.0.1:30240/<token>/`) |
 | `PROWLARR_URL` | — | адрес Prowlarr для перезагрузки определений |
 | `PROWLARR_API_KEY` | — | API-ключ Prowlarr (Settings → General) |
 

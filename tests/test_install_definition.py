@@ -29,6 +29,11 @@ def test_render_custom_link_keeps_old_default_as_legacy():
     assert text.count("links:") == 2  # links + legacylinks, nothing duplicated
 
 
+def test_render_keeps_path_prefix():
+    data = yaml.safe_load(definition.render(definition.bundled_definition(), "http://127.0.0.1:30240/s3cret"))
+    assert data["links"] == ["http://127.0.0.1:30240/s3cret/"]
+
+
 @pytest.mark.parametrize("bad", ["truenas.local:30240", "ftp://x/", ""])
 def test_render_rejects_bad_url(bad):
     with pytest.raises(ValueError):
