@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +16,15 @@ def _int(name: str, default: int) -> int:
         return int(raw)
     except ValueError as e:
         raise ValueError(f"{name} must be an integer, got {raw!r}") from e
+
+
+def _path_prefix(value: str) -> str:
+    value = value.strip().strip("/")
+    if not value:
+        return ""
+    if not re.fullmatch(r"[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*", value):
+        raise ValueError("PATH_PREFIX may contain only URL-safe characters")
+    return "/" + value
 
 
 def _str(name: str, default: str) -> str:
@@ -57,6 +67,10 @@ class Settings:
 
     log_level: str = "INFO"
 
+    # Secret path prefix ("/<token>"). When set, only /<token>/... is served and everything else is 404,
+    # so other accounts on a shared host cannot use the proxy. Empty = serve from "/".
+    path_prefix: str = ""
+
     @classmethod
     def from_env(cls) -> Settings:
         clearance_file = os.environ.get("CLEARANCE_FILE", "")
@@ -80,4 +94,5 @@ class Settings:
             clearance_max_age=_int("CLEARANCE_MAX_AGE", cls.clearance_max_age),
             clearance_file=Path(clearance_file) if clearance_file else None,
             log_level=_str("LOG_LEVEL", cls.log_level).upper(),
+            path_prefix=_path_prefix(os.environ.get("PATH_PREFIX", "")),
         )

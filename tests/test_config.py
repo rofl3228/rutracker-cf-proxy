@@ -4,7 +4,8 @@ import pytest
 
 from rutracker_proxy.config import Settings
 
-ENV_VARS = ["PORT", "UPSTREAM_URL", "BYPARR_URL", "IP_FAMILY", "CLEARANCE_FILE", "CLEARANCE_MAX_AGE", "LOG_LEVEL"]
+ENV_VARS = ["PORT", "UPSTREAM_URL", "BYPARR_URL", "IP_FAMILY", "CLEARANCE_FILE", "CLEARANCE_MAX_AGE", "LOG_LEVEL",
+            "PATH_PREFIX"]
 
 
 @pytest.fixture(autouse=True)
@@ -20,6 +21,7 @@ def test_defaults():
     assert s.ip_family == "4"
     assert s.impersonate == "firefox"
     assert s.clearance_file is None
+    assert s.path_prefix == ""
 
 
 def test_overrides(monkeypatch):
@@ -36,8 +38,20 @@ def test_overrides(monkeypatch):
     assert s.log_level == "DEBUG"
 
 
-@pytest.mark.parametrize("name,value", [("PORT", "abc"), ("IP_FAMILY", "5")])
+@pytest.mark.parametrize("name,value", [("PORT", "abc"), ("IP_FAMILY", "5"), ("PATH_PREFIX", "a b"), ("PATH_PREFIX", "x?y")])
 def test_invalid_values(monkeypatch, name, value):
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=name):
         Settings.from_env()
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("s3cret", "/s3cret"),
+    ("/s3cret/", "/s3cret"),
+    ("  a/b-c_d.e~  ", "/a/b-c_d.e~"),
+    ("/", ""),
+    ("", ""),
+])
+def test_path_prefix(monkeypatch, value, expected):
+    monkeypatch.setenv("PATH_PREFIX", value)
+    assert Settings.from_env().path_prefix == expected

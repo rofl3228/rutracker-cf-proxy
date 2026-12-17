@@ -59,6 +59,11 @@ The proxy rewrites `Location` and `Set-Cookie` so the RuTracker session lives in
 | `CLEARANCE_MAX_AGE` | `0` | refresh the clearance ahead of time once it is older than N seconds (`0` means only on a challenge) |
 | `CLEARANCE_FILE` | `/data/clearance.json` in Docker | where the clearance is kept across restarts |
 | `LOG_LEVEL` | `INFO` | `DEBUG` logs every request |
+| `PATH_PREFIX` | — | secret path prefix: the proxy answers only under `/<PATH_PREFIX>/`, everything else is 404 (see below) |
+
+### Shared hosts
+
+The proxy has no authentication: anyone who can reach the port uses your RuTracker clearance and IP. On a shared host (for example a seedbox where many accounts share `127.0.0.1`) set `PATH_PREFIX` to a long random string, e.g. `openssl rand -hex 16`. The proxy then serves only `/<token>/...` (including `/<token>/health`), adds the prefix to redirects, links and cookie paths, and never writes it to the log. Point Prowlarr at the prefixed address: `PUBLIC_URL=http://127.0.0.1:30240/<token>/` for `install-definition`.
 
 ## Running on TrueNAS
 
@@ -109,7 +114,7 @@ The forum list follows RuTracker's public forum tree API. `python scripts/update
 | `install-definition` variable | Default | Meaning |
 |---|---|---|
 | `DEFINITION_DIR` | `/definitions` | where to put the definition |
-| `PUBLIC_URL` | `http://127.0.0.1:30240/` | proxy address as seen by Prowlarr |
+| `PUBLIC_URL` | `http://127.0.0.1:30240/` | proxy address as seen by Prowlarr; include `PATH_PREFIX` if set (`http://127.0.0.1:30240/<token>/`) |
 | `PROWLARR_URL` | — | Prowlarr address for reloading definitions |
 | `PROWLARR_API_KEY` | — | Prowlarr API key (Settings → General) |
 
